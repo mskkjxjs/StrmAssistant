@@ -33,16 +33,18 @@ namespace StrmAssistant.Options
             var informationalVersion = assembly
                 .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
 
-            var fullVersion = assembly.GetName().Version?.ToString();
+            var version = assembly.GetName().Version;
+            var shortVersion = version != null ? version.ToString(3) : string.Empty;
 
-            if (informationalVersion != null)
+            if (!string.IsNullOrEmpty(informationalVersion))
             {
                 var parts = informationalVersion.Split('+');
-                var shortCommitHash = parts.Length > 1 ? parts[1].Substring(0, 7) : "n/a";
-                return $"{fullVersion}+{shortCommitHash}";
+                var displayVersion = !string.IsNullOrEmpty(parts[0]) ? parts[0] : shortVersion;
+                var shortCommitHash = parts.Length > 1 && parts[1].Length >= 7 ? parts[1].Substring(0, 7) : "n/a";
+                return $"{displayVersion}+{shortCommitHash}";
             }
 
-            return fullVersion;
+            return shortVersion;
         }
 
         public void Initialize()
@@ -63,7 +65,7 @@ namespace StrmAssistant.Options
                     PrimaryText = Resources.Repo_Link,
                     Icon = IconNames.code,
                     IconMode = ItemListIconMode.SmallRegular,
-                    HyperLink = "https://github.com/sjtuross/StrmAssistant",
+                    HyperLink = "https://github.com/mskkjxjs/StrmAssistant",
                 });
 
             VersionInfoList.Add(
@@ -72,7 +74,7 @@ namespace StrmAssistant.Options
                     PrimaryText = Resources.Wiki_Link,
                     Icon = IconNames.menu_book,
                     IconMode = ItemListIconMode.SmallRegular,
-                    HyperLink = "https://github.com/sjtuross/StrmAssistant/wiki",
+                    HyperLink = "https://github.com/mskkjxjs/StrmAssistant/wiki",
                 });
         }
     }

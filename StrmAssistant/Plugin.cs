@@ -401,7 +401,7 @@ namespace StrmAssistant
 
         public sealed override string Name => "Strm Assistant";
 
-        public string CurrentVersion => Assembly.GetExecutingAssembly().GetName().Version?.ToString();
+        public string CurrentVersion => Assembly.GetExecutingAssembly().GetName().Version?.ToString(3);
 
         public string UserAgent => $"{Name}/{CurrentVersion}";
 
