@@ -1,5 +1,4 @@
-﻿using Emby.Media.Common.Extensions;
-using MediaBrowser.Controller.Entities;
+﻿using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
@@ -8,7 +7,9 @@ using MediaBrowser.Controller.Playlists;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
+using System.Reflection;
 using static StrmAssistant.Options.GeneralOptions;
 using static StrmAssistant.Options.IntroSkipOptions;
 using static StrmAssistant.Options.MediaInfoExtractOptions;
@@ -99,6 +100,14 @@ namespace StrmAssistant.Options
             ItemExclusiveFeatures.TryRemove(itemId, out _);
         }
 
+        public static string GetEnumDescription(Enum enumValue)
+        {
+            if (enumValue == null) return string.Empty;
+            var field = enumValue.GetType().GetField(enumValue.ToString());
+            var attr = field?.GetCustomAttribute<DescriptionAttribute>(false);
+            return attr?.Description ?? enumValue.ToString();
+        }
+
         public static string GetSelectedExclusiveFeatureDescription()
         {
             return string.Join(", ",
@@ -109,7 +118,7 @@ namespace StrmAssistant.Options
                             : (ExclusiveControl?)null)
                     .Where(type => type.HasValue)
                     .OrderBy(type => type)
-                    .Select(type => type.Value.GetDescription()));
+                    .Select(type => GetEnumDescription(type.Value)));
         }
 
         public static void UpdateCatchupScope(string currentScope)
@@ -134,7 +143,7 @@ namespace StrmAssistant.Options
                             : (CatchupTask?)null)
                     .Where(type => type.HasValue)
                     .OrderBy(type => type)
-                    .Select(type => type.Value.GetDescription()));
+                    .Select(type => GetEnumDescription(type.Value)));
         }
 
         public static void UpdateIntroSkipPreferences(string currentPreferences)
@@ -159,7 +168,7 @@ namespace StrmAssistant.Options
                             : (IntroSkipPreference?)null)
                     .Where(type => type.HasValue)
                     .OrderBy(type => type)
-                    .Select(type => type.Value.GetDescription()));
+                    .Select(type => GetEnumDescription(type.Value)));
         }
 
         public static void UpdateSearchScope(string currentScope)

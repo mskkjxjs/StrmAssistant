@@ -32,8 +32,6 @@ namespace StrmAssistant.Common
 
         public void FavoritesUpdateSendNotification(BaseItem item)
         {
-            Resources.Culture = Thread.CurrentThread.CurrentUICulture;
-
             var users = Plugin.LibraryApi.GetUsersByFavorites(item);
             foreach (var user in users)
             {
@@ -54,8 +52,6 @@ namespace StrmAssistant.Common
 
         public void DeepDeleteSendNotification(BaseItem item, User user, HashSet<string> mountPaths)
         {
-            Resources.Culture = Thread.CurrentThread.CurrentUICulture;
-
             var mountPathList = string.Join(Environment.NewLine, mountPaths);
 
             var request = new NotificationRequest
@@ -77,8 +73,6 @@ namespace StrmAssistant.Common
         public async Task IntroUpdateSendNotification(Episode episode, SessionInfo session, string introStartTime,
             string introEndTime)
         {
-            Resources.Culture = Thread.CurrentThread.CurrentUICulture;
-
             if (CanDisplayMessage(session))
             {
                 var message = new MessageCommand
@@ -109,8 +103,6 @@ namespace StrmAssistant.Common
 
         public async Task CreditsUpdateSendNotification(Episode episode, SessionInfo session, string creditsDuration)
         {
-            Resources.Culture = Thread.CurrentThread.CurrentUICulture;
-
             if (CanDisplayMessage(session))
             {
                 var message = new MessageCommand
