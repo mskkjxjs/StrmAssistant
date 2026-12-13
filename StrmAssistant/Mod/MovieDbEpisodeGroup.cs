@@ -404,7 +404,7 @@ namespace StrmAssistant.Mod
             }
         }
 
-        [HarmonyPrefix]
+        [HarmonyPostfix]
         private static void SeasonGetImagesPostfix(RemoteImageFetchOptions options, CancellationToken cancellationToken,
             Task<IEnumerable<RemoteImageInfo>> __result, int? __state)
         {

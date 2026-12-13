@@ -52,7 +52,7 @@ namespace StrmAssistant.Common
             {
                 var embyProviders = Assembly.Load("Emby.Providers");
                 var subtitleResolverType = embyProviders.GetType("Emby.Providers.MediaInfo.SubtitleResolver");
-                var subtitleResolverConstructor = subtitleResolverType.GetConstructor(new[]
+                var subtitleResolverConstructor = subtitleResolverType?.GetConstructor(new[]
                 {
                     typeof(ILocalizationManager), typeof(IFileSystem), typeof(ILibraryManager)
                 });
@@ -60,15 +60,30 @@ namespace StrmAssistant.Common
                 {
                     localizationManager, fileSystem, libraryManager
                 });
-                _getExternalSubtitleStreams = subtitleResolverType.GetMethod("GetExternalSubtitleStreams");
-
-                var ffProbeSubtitleInfoType = embyProviders.GetType("Emby.Providers.MediaInfo.FFProbeSubtitleInfo");
-                var ffProbeSubtitleInfoConstructor = ffProbeSubtitleInfoType.GetConstructor(new[]
+                var getExternalTracksParamTypes = new[]
                 {
-                    typeof(IMediaProbeManager)
-                });
+                    typeof(BaseItem), typeof(int), typeof(IDirectoryService), typeof(LibraryOptions),
+                    typeof(NamingOptions), typeof(bool)
+                };
+                _getExternalSubtitleStreams = FindMethodByNameOrSignature(
+                    subtitleResolverType, "GetExternalTracks", typeof(List<MediaStream>), getExternalTracksParamTypes);
+
+                var updateSubtitleParamTypes = new[]
+                {
+                    typeof(BaseItem), typeof(MediaStream), typeof(MetadataRefreshOptions), typeof(LibraryOptions),
+                    typeof(CancellationToken)
+                };
+                var ffProbeSubtitleInfoType = embyProviders.GetType("Emby.Providers.MediaInfo.FFProbeSubtitleInfo") ??
+                                              FindTypeByCtorAndMethod(embyProviders,
+                                                  new[] { typeof(IMediaProbeManager) },
+                                                  typeof(Task<bool>), updateSubtitleParamTypes);
+                var ffProbeSubtitleInfoConstructor = ffProbeSubtitleInfoType?.GetConstructor(
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, null,
+                    new[] { typeof(IMediaProbeManager) }, null);
                 _ffProbeSubtitleInfo = ffProbeSubtitleInfoConstructor?.Invoke(new object[] { mediaProbeManager });
-                _updateExternalSubtitleStream = ffProbeSubtitleInfoType.GetMethod("UpdateExternalSubtitleStream");
+                _updateExternalSubtitleStream = FindMethodByNameOrSignature(
+                    ffProbeSubtitleInfoType, "UpdateExternalSubtitleStream", typeof(Task<bool>),
+                    updateSubtitleParamTypes);
             }
             catch (Exception e)
             {
@@ -94,24 +109,80 @@ namespace StrmAssistant.Common
             }
         }
 
+        private static MethodInfo FindMethodByNameOrSignature(Type type, string methodName, Type returnType,
+            Type[] paramTypes)
+        {
+            for (var current = type; current != null; current = current.BaseType)
+            {
+                var byName = current.GetMethod(methodName,
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly,
+                    null, paramTypes, null);
+                if (byName != null) return byName;
+
+                var bySignature = current
+                    .GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
+                                BindingFlags.DeclaredOnly)
+                    .FirstOrDefault(m => m.ReturnType == returnType &&
+                                         m.GetParameters().Select(p => p.ParameterType).SequenceEqual(paramTypes));
+                if (bySignature != null) return bySignature;
+            }
+
+            return null;
+        }
+
+        private static Type FindTypeByCtorAndMethod(Assembly assembly, Type[] ctorParamTypes, Type methodReturnType,
+            Type[] methodParamTypes)
+        {
+            Type[] types;
+            try
+            {
+                types = assembly.GetTypes();
+            }
+            catch (ReflectionTypeLoadException e)
+            {
+                types = e.Types.Where(t => t != null).ToArray();
+            }
+
+            foreach (var type in types)
+            {
+                if (type.IsAbstract || type.IsInterface) continue;
+
+                var ctor = type.GetConstructor(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+                    null, ctorParamTypes, null);
+                if (ctor is null) continue;
+
+                var method = type
+                    .GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
+                                BindingFlags.DeclaredOnly)
+                    .FirstOrDefault(m => m.ReturnType == methodReturnType &&
+                                         m.GetParameters().Select(p => p.ParameterType)
+                                             .SequenceEqual(methodParamTypes));
+                if (method != null) return type;
+            }
+
+            return null;
+        }
+
         [HarmonyReversePatch]
         private static List<MediaStream> GetExternalSubtitleStreamsStub(object instance, BaseItem item, int startIndex,
-            IDirectoryService directoryService, NamingOptions namingOptions, bool clearCache) =>
+            IDirectoryService directoryService, LibraryOptions libraryOptions, NamingOptions namingOptions,
+            bool clearCache) =>
             throw new NotImplementedException();
 
         private List<MediaStream> GetExternalSubtitleStreams(BaseItem item, int startIndex,
             IDirectoryService directoryService, bool clearCache)
         {
+            var libraryOptions = _libraryManager.GetLibraryOptions(item);
             var namingOptions = _libraryManager.GetNamingOptions();
 
             switch (PatchTracker.FallbackPatchApproach)
             {
                 case PatchApproach.Harmony:
                     return GetExternalSubtitleStreamsStub(_subtitleResolver, item, startIndex, directoryService,
-                        namingOptions, clearCache);
+                        libraryOptions, namingOptions, clearCache);
                 case PatchApproach.Reflection:
                     return (List<MediaStream>)_getExternalSubtitleStreams.Invoke(_subtitleResolver,
-                        new object[] { item, startIndex, directoryService, namingOptions, clearCache });
+                        new object[] { item, startIndex, directoryService, libraryOptions, namingOptions, clearCache });
                 default:
                     throw new NotImplementedException();
             }
@@ -159,7 +230,9 @@ namespace StrmAssistant.Common
 
         public bool HasExternalSubtitleChanged(BaseItem item, IDirectoryService directoryService, bool clearCache)
         {
-            var currentExternalSubtitleFiles = _libraryManager.GetExternalSubtitleFiles(item.InternalId);
+            var currentExternalSubtitleFiles = _libraryManager
+                .GetExternalTracks(item.InternalId, new[] { MediaStreamType.Subtitle }, CancellationToken.None)
+                .Select(t => t.Item1);
             var currentSet = new HashSet<string>(currentExternalSubtitleFiles, StringComparer.Ordinal);
 
             try

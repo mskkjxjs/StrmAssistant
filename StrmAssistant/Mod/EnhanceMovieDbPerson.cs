@@ -51,19 +51,33 @@ namespace StrmAssistant.Mod
 
             if (_movieDbAssembly != null)
             {
-                var movieDbPersonProvider = _movieDbAssembly.GetType("MovieDb.MovieDbPersonProvider");
-                _movieDbPersonProviderImportData = movieDbPersonProvider.GetMethod("ImportData",
-                    BindingFlags.NonPublic | BindingFlags.Instance);
-                var ensurePersonInfo =
-                    movieDbPersonProvider.GetMethod("EnsurePersonInfo", BindingFlags.NonPublic | BindingFlags.Instance);
-                _ensurePersonInfoAsync = AccessTools.AsyncMoveNext(ensurePersonInfo);
-
                 var movieDbProviderBase = _movieDbAssembly.GetType("MovieDb.MovieDbProviderBase");
                 _cacheTime = movieDbProviderBase.GetField("CacheTime", BindingFlags.Public | BindingFlags.Static);
 
+                var movieDbPersonProvider = _movieDbAssembly.GetType("MovieDb.MovieDbPersonProvider");
+                _movieDbPersonProviderImportData = movieDbPersonProvider.GetMethod("ImportData",
+                    BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+
+                var ensurePersonInfoCandidates = new[]
+                {
+                    movieDbPersonProvider.GetMethod("EnsurePersonInfo", BindingFlags.NonPublic | BindingFlags.Instance),
+                    movieDbPersonProvider.GetMethod("FetchPersonResult", BindingFlags.NonPublic | BindingFlags.Instance)
+                };
+                foreach (var candidate in ensurePersonInfoCandidates)
+                {
+                    if (candidate is null) continue;
+                    var moveNext = AccessTools.AsyncMoveNext(candidate);
+                    if (moveNext != null && PatchProcessor.GetOriginalInstructions(moveNext)
+                            .Any(i => i.LoadsField(_cacheTime)))
+                    {
+                        _ensurePersonInfoAsync = moveNext;
+                        break;
+                    }
+                }
+
                 var movieDbSeasonProvider = _movieDbAssembly.GetType("MovieDb.MovieDbSeasonProvider");
                 _movieDbSeasonProviderImportData =
-                    movieDbSeasonProvider.GetMethod("ImportData", BindingFlags.NonPublic | BindingFlags.Instance);
+                    movieDbSeasonProvider.GetMethod("ImportData", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
                 _seasonGetMetadata = movieDbSeasonProvider.GetMethod("GetMetadata",
                     BindingFlags.Public | BindingFlags.Instance, null,
                     new[] { typeof(RemoteMetadataFetchOptions<SeasonInfo>), typeof(CancellationToken) }, null);

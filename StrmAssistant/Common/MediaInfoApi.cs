@@ -1,4 +1,3 @@
-using HarmonyLib;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Entities.TV;
@@ -6,7 +5,6 @@ using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Configuration;
-using MediaBrowser.Model.Dlna;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.IO;
@@ -18,7 +16,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -33,15 +30,9 @@ namespace StrmAssistant.Common
         private readonly IJsonSerializer _jsonSerializer;
         private readonly IFileSystem _fileSystem;
         private readonly IProviderManager _providerManager;
+        private readonly ILibraryMonitor _libraryMonitor;
 
         private const string MediaInfoFileExtension = "-mediainfo.json";
-
-        private static readonly PatchTracker PatchTracker =
-            new PatchTracker(typeof(MediaInfoApi),
-                Plugin.Instance.IsModSupported ? PatchApproach.Harmony : PatchApproach.Reflection);
-
-        private readonly bool _fallbackApproach;
-        private readonly MethodInfo _getStaticMediaSources;
 
         internal class MediaSourceWithChapters
         {
@@ -62,103 +53,16 @@ namespace StrmAssistant.Common
             _mediaSourceManager = mediaSourceManager;
             _itemRepository = itemRepository;
             _jsonSerializer = jsonSerializer;
-
-            if (Plugin.Instance.ApplicationHost.ApplicationVersion >= new Version("4.9.0.25"))
-            {
-                try
-                {
-                    _getStaticMediaSources = mediaSourceManager.GetType()
-                        .GetMethod("GetStaticMediaSources",
-                            new[]
-                            {
-                                typeof(BaseItem), typeof(bool), typeof(bool), typeof(bool), typeof(LibraryOptions),
-                                typeof(DeviceProfile), typeof(User)
-                            });
-                    _fallbackApproach = true;
-                }
-                catch (Exception e)
-                {
-                    if (Plugin.Instance.DebugMode)
-                    {
-                        _logger.Debug(e.Message);
-                        _logger.Debug(e.StackTrace);
-                    }
-                }
-
-                if (_getStaticMediaSources is null)
-                {
-                    _logger.Warn($"{PatchTracker.PatchType.Name} Init Failed");
-                    PatchTracker.FallbackPatchApproach = PatchApproach.None;
-                }
-                else if (Plugin.Instance.IsModSupported)
-                {
-                    PatchManager.ReversePatch(PatchTracker, _getStaticMediaSources,
-                        nameof(GetStaticMediaSourcesStub));
-                }
-            }
-
-            try
-            {
-                var embyServerImplementationsAssembly = Assembly.Load("Emby.Server.Implementations");
-                var libraryMonitorImpl =
-                    embyServerImplementationsAssembly.GetType("Emby.Server.Implementations.IO.LibraryMonitor");
-                var alwaysIgnoreExtensions = libraryMonitorImpl.GetField("_alwaysIgnoreExtensions",
-                    BindingFlags.Instance | BindingFlags.NonPublic);
-                var currentArray = (string[])alwaysIgnoreExtensions.GetValue(libraryMonitor);
-                var newArray = new string[currentArray.Length + 1];
-                Array.Copy(currentArray, newArray, currentArray.Length);
-                newArray[newArray.Length - 1] = ".json";
-                alwaysIgnoreExtensions.SetValue(libraryMonitor, newArray);
-            }
-            catch (Exception e)
-            {
-                if (Plugin.Instance.DebugMode)
-                {
-                    _logger.Debug(e.Message);
-                    _logger.Debug(e.StackTrace);
-                }
-
-                _logger.Warn($"{PatchTracker.PatchType.Name} Init Failed");
-                PatchTracker.FallbackPatchApproach = PatchApproach.None;
-            }
-        }
-
-        [HarmonyReversePatch]
-        private static List<MediaSourceInfo> GetStaticMediaSourcesStub(IMediaSourceManager instance, BaseItem item,
-            bool enableAlternateMediaSources, bool enablePathSubstitution, bool fillChapters,
-            LibraryOptions libraryOptions, DeviceProfile deviceProfile, User user = null) =>
-            throw new NotImplementedException();
-
-        private List<MediaSourceInfo> GetStaticMediaSourcesByApi(BaseItem item, bool enableAlternateMediaSources,
-            LibraryOptions libraryOptions)
-        {
-            return _mediaSourceManager.GetStaticMediaSources(item, enableAlternateMediaSources, false,
-                libraryOptions, null, null);
-        }
-
-        private List<MediaSourceInfo> GetStaticMediaSourcesByRef(BaseItem item, bool enableAlternateMediaSources,
-            LibraryOptions libraryOptions)
-        {
-            switch (PatchTracker.FallbackPatchApproach)
-            {
-                case PatchApproach.Harmony:
-                    return GetStaticMediaSourcesStub(_mediaSourceManager, item, enableAlternateMediaSources, false,
-                        false, libraryOptions, null, null);
-                case PatchApproach.Reflection:
-                    return (List<MediaSourceInfo>)_getStaticMediaSources.Invoke(_mediaSourceManager,
-                        new object[] { item, enableAlternateMediaSources, false, false, libraryOptions, null, null });
-                default:
-                    throw new NotImplementedException();
-            }
+            _libraryMonitor = libraryMonitor;
         }
 
         public List<MediaSourceInfo> GetStaticMediaSources(BaseItem item, bool enableAlternateMediaSources)
         {
             var options = _libraryManager.GetLibraryOptions(item);
+            var collectionFolders = (BaseItem[])_libraryManager.GetCollectionFolders(item);
 
-            return !_fallbackApproach
-                ? GetStaticMediaSourcesByApi(item, enableAlternateMediaSources, options)
-                : GetStaticMediaSourcesByRef(item, enableAlternateMediaSources, options);
+            return _mediaSourceManager.GetStaticMediaSources(item, enableAlternateMediaSources, false, false,
+                collectionFolders, options, null, null);
         }
 
         public MetadataRefreshOptions GetMediaInfoRefreshOptions()
@@ -255,7 +159,15 @@ namespace StrmAssistant.Common
                         Directory.CreateDirectory(parentDirectory);
                     }
 
-                    _jsonSerializer.SerializeToFile(mediaSourcesWithChapters, mediaInfoJsonPath);
+                    _libraryMonitor.ReportFileSystemChangeBeginning(mediaInfoJsonPath);
+                    try
+                    {
+                        _jsonSerializer.SerializeToFile(mediaSourcesWithChapters, mediaInfoJsonPath);
+                    }
+                    finally
+                    {
+                        _libraryMonitor.ReportFileSystemChangeComplete(mediaInfoJsonPath, false);
+                    }
 
                     _logger.Info("MediaInfoPersist - Serialization Success (" + source + "): " + mediaInfoJsonPath);
 
@@ -398,7 +310,15 @@ namespace StrmAssistant.Common
                 try
                 {
                     _logger.Info($"MediaInfoPersist - Attempting to delete ({source}): {mediaInfoJsonPath}");
-                    _fileSystem.DeleteFile(mediaInfoJsonPath);
+                    _libraryMonitor.ReportFileSystemChangeBeginning(mediaInfoJsonPath);
+                    try
+                    {
+                        _fileSystem.DeleteFile(mediaInfoJsonPath);
+                    }
+                    finally
+                    {
+                        _libraryMonitor.ReportFileSystemChangeComplete(mediaInfoJsonPath, false);
+                    }
 
                     var jsonRoot = Plugin.Instance.MediaInfoExtractStore.GetOptions().MediaInfoJsonRootFolder;
 

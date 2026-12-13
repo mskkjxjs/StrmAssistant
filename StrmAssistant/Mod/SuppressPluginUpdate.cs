@@ -31,8 +31,10 @@ namespace StrmAssistant.Mod
             var embyServerImplementationsAssembly = Assembly.Load("Emby.Server.Implementations");
             var installationManager =
                 embyServerImplementationsAssembly.GetType("Emby.Server.Implementations.Updates.InstallationManager");
-            _getAvailablePluginUpdates = installationManager.GetMethod("GetAvailablePluginUpdates",
-                BindingFlags.Instance | BindingFlags.Public);
+            _getAvailablePluginUpdates = installationManager.GetMethods(BindingFlags.Instance | BindingFlags.Public)
+                .Where(m => m.Name == "GetAvailablePluginUpdates")
+                .OrderByDescending(m => m.GetParameters().Length)
+                .FirstOrDefault();
         }
         protected override void Prepare(bool apply)
         {

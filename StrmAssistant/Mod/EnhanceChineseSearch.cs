@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using static StrmAssistant.Mod.PatchManager;
 using static StrmAssistant.Options.Utility;
@@ -74,15 +75,21 @@ namespace StrmAssistant.Mod
             var embySqlite = Assembly.Load("Emby.Sqlite");
             var baseSqliteRepository = embySqlite.GetType("Emby.Sqlite.BaseSqliteRepository");
             _createConnection = baseSqliteRepository.GetMethod("CreateConnection",
-                BindingFlags.NonPublic | BindingFlags.Instance);
+                                    BindingFlags.NonPublic | BindingFlags.Instance, null,
+                                    new[] { typeof(bool), typeof(System.Threading.CancellationToken) }, null) ??
+                                baseSqliteRepository.GetMethod("CreateConnection",
+                                    BindingFlags.NonPublic | BindingFlags.Instance, null,
+                                    new[] { typeof(bool) }, null);
             _dbFilePath =
                 baseSqliteRepository.GetProperty("DbFilePath", BindingFlags.NonPublic | BindingFlags.Instance);
 
             var embyServerImplementationsAssembly = Assembly.Load("Emby.Server.Implementations");
             var sqliteItemRepository =
                 embyServerImplementationsAssembly.GetType("Emby.Server.Implementations.Data.SqliteItemRepository");
-            _getJoinCommandText = sqliteItemRepository.GetMethod("GetJoinCommandText",
-                BindingFlags.NonPublic | BindingFlags.Instance);
+            _getJoinCommandText = sqliteItemRepository.GetMethods(BindingFlags.NonPublic | BindingFlags.Instance)
+                .Where(m => m.Name == "GetJoinCommandText")
+                .OrderByDescending(m => m.GetParameters().Length)
+                .FirstOrDefault();
             _createSearchTerm =
                 sqliteItemRepository.GetMethod("CreateSearchTerm", BindingFlags.NonPublic | BindingFlags.Static);
             _cacheIdsFromTextParams = sqliteItemRepository.GetMethod("CacheIdsFromTextParams",
@@ -456,23 +463,29 @@ namespace StrmAssistant.Mod
 
         [HarmonyPostfix]
         private static void GetJoinCommandTextPostfix(InternalItemsQuery query,
-            List<KeyValuePair<string, string>> bindParams, string mediaItemsTableQualifier, ref string __result)
+            List<KeyValuePair<string, string>> bindParams, string mediaItemsTableQualifier, StringBuilder __result)
         {
-            if (!string.IsNullOrEmpty(query.SearchTerm) && __result.Contains("match @SearchTerm"))
+            if (__result is null) return;
+
+            var sql = __result.ToString();
+
+            if (!string.IsNullOrEmpty(query.SearchTerm) && sql.Contains("match @SearchTerm"))
             {
                 if (!Plugin.Instance.MainOptionsStore.GetOptions().ModOptions.ExcludeOriginalTitleFromSearch)
                 {
-                    __result = __result.Replace("match @SearchTerm", "match simple_query(@SearchTerm)");
+                    __result.Replace("match @SearchTerm", "match simple_query(@SearchTerm)");
                 }
                 else
                 {
-                    __result = __result.Replace("match @SearchTerm", "match '-OriginalTitle:' || simple_query(@SearchTerm)");
+                    __result.Replace("match @SearchTerm", "match '-OriginalTitle:' || simple_query(@SearchTerm)");
                 }
+
+                sql = __result.ToString();
             }
 
-            if (!string.IsNullOrEmpty(query.Name) && __result.Contains("match @SearchTerm"))
+            if (!string.IsNullOrEmpty(query.Name) && sql.Contains("match @SearchTerm"))
             {
-                __result = __result.Replace("match @SearchTerm", "match 'Name:' || simple_query(@SearchTerm)");
+                __result.Replace("match @SearchTerm", "match 'Name:' || simple_query(@SearchTerm)");
 
                 for (var i = 0; i < bindParams.Count; i++)
                 {

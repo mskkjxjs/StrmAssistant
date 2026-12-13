@@ -92,9 +92,9 @@ namespace StrmAssistant.Mod
 
                 var movieDbSeriesProvider = _movieDbAssembly.GetType("MovieDb.MovieDbSeriesProvider");
                 _movieDbSeriesProviderIsComplete =
-                    movieDbSeriesProvider.GetMethod("IsComplete", BindingFlags.NonPublic | BindingFlags.Instance);
+                    movieDbSeriesProvider.GetMethod("IsComplete", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
                 _movieDbSeriesProviderImportData =
-                    movieDbSeriesProvider.GetMethod("ImportData", BindingFlags.NonPublic | BindingFlags.Instance);
+                    movieDbSeriesProvider.GetMethod("ImportData", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
                 _ensureSeriesInfo = movieDbSeriesProvider.GetMethod("EnsureSeriesInfo",
                     BindingFlags.Instance | BindingFlags.NonPublic);
                 var seriesRootObject = movieDbSeriesProvider.GetNestedType("SeriesRootObject", BindingFlags.Public);
@@ -103,19 +103,34 @@ namespace StrmAssistant.Mod
 
                 var movieDbSeasonProvider = _movieDbAssembly.GetType("MovieDb.MovieDbSeasonProvider");
                 _movieDbSeasonProviderIsComplete =
-                    movieDbSeasonProvider.GetMethod("IsComplete", BindingFlags.NonPublic | BindingFlags.Instance);
+                    movieDbSeasonProvider.GetMethod("IsComplete", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
                 _movieDbSeasonProviderImportData =
-                    movieDbSeasonProvider.GetMethod("ImportData", BindingFlags.NonPublic | BindingFlags.Instance);
+                    movieDbSeasonProvider.GetMethod("ImportData", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
 
                 var movieDbEpisodeProvider = _movieDbAssembly.GetType("MovieDb.MovieDbEpisodeProvider");
                 _movieDbEpisodeProviderIsComplete =
-                    movieDbEpisodeProvider.GetMethod("IsComplete", BindingFlags.NonPublic | BindingFlags.Instance);
+                    movieDbEpisodeProvider.GetMethod("IsComplete", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
                 _movieDbEpisodeProviderImportData =
-                    movieDbEpisodeProvider.GetMethod("ImportData", BindingFlags.NonPublic | BindingFlags.Instance);
-                
-                var getEpisodeInfo =
-                    movieDbProviderBase.GetMethod("GetEpisodeInfo", BindingFlags.NonPublic | BindingFlags.Instance);
-                _getEpisodeInfoAsync = AccessTools.AsyncMoveNext(getEpisodeInfo);
+                    movieDbEpisodeProvider.GetMethod("ImportData", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly) ??
+                    movieDbProviderBase.GetMethod("ImportData", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+
+                var getEpisodeInfoCandidates = new[]
+                {
+                    movieDbProviderBase.GetMethod("GetEpisodeInfo", BindingFlags.NonPublic | BindingFlags.Instance),
+                    movieDbProviderBase.GetMethods(BindingFlags.NonPublic | BindingFlags.Instance)
+                        .FirstOrDefault(m => m.Name == "FetchMainResult" && m.GetParameters().Length == 6)
+                };
+                foreach (var candidate in getEpisodeInfoCandidates)
+                {
+                    if (candidate is null) continue;
+                    var moveNext = AccessTools.AsyncMoveNext(candidate);
+                    if (moveNext != null && PatchProcessor.GetOriginalInstructions(moveNext)
+                            .Any(i => i.LoadsField(_cacheTime)))
+                    {
+                        _getEpisodeInfoAsync = moveNext;
+                        break;
+                    }
+                }
             }
             else
             {

@@ -1,22 +1,18 @@
-﻿using HarmonyLib;
-using MediaBrowser.Controller;
+﻿using MediaBrowser.Controller;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Configuration;
-using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.IO;
 using MediaBrowser.Model.Logging;
-using StrmAssistant.Mod;
 using StrmAssistant.Properties;
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -27,15 +23,6 @@ namespace StrmAssistant.Common
         private readonly ILogger _logger;
         private readonly ILibraryManager _libraryManager;
 
-        private static readonly PatchTracker PatchTracker = new PatchTracker(typeof(VideoThumbnailApi),
-            Plugin.Instance.IsModSupported ? PatchApproach.Harmony : PatchApproach.Reflection);
-
-        private readonly object _thumbnailGenerator;
-        private readonly MethodInfo _refreshThumbnailImages;
-
-        private static readonly Version AppVer = Plugin.Instance.ApplicationHost.ApplicationVersion;
-        private static readonly Version Ver4936 = new Version("4.9.0.36");
-
         public VideoThumbnailApi(ILibraryManager libraryManager, IFileSystem fileSystem,
             IImageExtractionManager imageExtractionManager, IItemRepository itemRepository,
             IMediaMountManager mediaMountManager, IServerApplicationPaths applicationPaths,
@@ -43,98 +30,22 @@ namespace StrmAssistant.Common
         {
             _logger = Plugin.Instance.Logger;
             _libraryManager = libraryManager;
-
-            try
-            {
-                var embyProviders = Assembly.Load("Emby.Providers");
-                var thumbnailGenerator = embyProviders.GetType("Emby.Providers.MediaInfo.ThumbnailGenerator");
-                var thumbnailGeneratorConstructor = thumbnailGenerator.GetConstructor(
-                    BindingFlags.Public | BindingFlags.Instance, null,
-                    new[]
-                    {
-                        typeof(IFileSystem), typeof(ILogger), typeof(IImageExtractionManager),
-                        typeof(IItemRepository), typeof(IMediaMountManager), typeof(IServerApplicationPaths),
-                        typeof(ILibraryMonitor), typeof(IFfmpegManager)
-                    }, null);
-                _thumbnailGenerator = thumbnailGeneratorConstructor?.Invoke(new object[]
-                {
-                    fileSystem, _logger, imageExtractionManager, itemRepository, mediaMountManager,
-                    applicationPaths, libraryMonitor, ffmpegManager
-                });
-                _refreshThumbnailImages = thumbnailGenerator.GetMethod("RefreshThumbnailImages",
-                    BindingFlags.Public | BindingFlags.Instance);
-            }
-            catch (Exception e)
-            {
-                if (Plugin.Instance.DebugMode)
-                {
-                    _logger.Debug(e.Message);
-                    _logger.Debug(e.StackTrace);
-                }
-            }
-
-            if (_thumbnailGenerator is null || _refreshThumbnailImages is null)
-            {
-                _logger.Warn($"{PatchTracker.PatchType.Name} Init Failed");
-                PatchTracker.FallbackPatchApproach = PatchApproach.None;
-            }
-            else if (Plugin.Instance.IsModSupported)
-            {
-                PatchManager.ReversePatch(PatchTracker, _refreshThumbnailImages,
-                    AppVer >= Ver4936 ? nameof(RefreshThumbnailImagesStub49) : nameof(RefreshThumbnailImagesStub48));
-            }
         }
-
-#pragma warning disable CS1998
-        [HarmonyReversePatch]
-        private static async Task<bool> RefreshThumbnailImagesStub49(object instance, Video item,
-            MediaSourceInfo mediaSource, MediaStream videoStream, LibraryOptions libraryOptions,
-            IDirectoryService directoryService, List<ChapterInfo> chapters, bool extractImages, bool saveChapters,
-            CancellationToken cancellationToken) =>
-            throw new NotImplementedException();
-
-        [HarmonyReversePatch]
-        private static async Task<bool> RefreshThumbnailImagesStub48(object instance, Video item, MediaStream videoStream,
-            LibraryOptions libraryOptions, IDirectoryService directoryService, List<ChapterInfo> chapters,
-            bool extractImages, bool saveChapters, CancellationToken cancellationToken) =>
-            throw new NotImplementedException();
-#pragma warning restore CS1998
 
         public Task<bool> RefreshThumbnailImages(Video item, LibraryOptions libraryOptions,
             IDirectoryService directoryService, List<ChapterInfo> chapters, bool extractImages, bool saveChapters,
             CancellationToken cancellationToken)
         {
-            var mediaSource = AppVer >= Ver4936
-                ? item.GetMediaSources(false, false, libraryOptions).FirstOrDefault()
-                : null;
-
-            switch (PatchTracker.FallbackPatchApproach)
+            var mediaSource = item.GetMediaSources(false, false, libraryOptions).FirstOrDefault();
+            if (mediaSource is null)
             {
-                case PatchApproach.Harmony:
-                    return AppVer >= Ver4936
-                        ? RefreshThumbnailImagesStub49(_thumbnailGenerator, item, mediaSource, null, libraryOptions,
-                            directoryService, chapters, extractImages, saveChapters, cancellationToken)
-                        : RefreshThumbnailImagesStub48(_thumbnailGenerator, item, null, libraryOptions,
-                            directoryService, chapters, extractImages, saveChapters, cancellationToken);
-                case PatchApproach.Reflection:
-                {
-                    var parameters = AppVer >= Ver4936
-                        ? new object[]
-                        {
-                            item, mediaSource, null, libraryOptions, directoryService, chapters, extractImages,
-                            saveChapters, cancellationToken
-                        }
-                        : new object[]
-                        {
-                            item, null, libraryOptions, directoryService, chapters, extractImages, saveChapters,
-                            cancellationToken
-                        };
-
-                    return (Task<bool>)_refreshThumbnailImages.Invoke(_thumbnailGenerator, parameters);
-                }
-                default:
-                    throw new NotImplementedException();
+                return Task.FromResult(false);
             }
+
+            var refreshOptions = new MetadataRefreshOptions(directoryService);
+
+            return _libraryManager.RefreshThumbnailImages(item, mediaSource, null, libraryOptions, refreshOptions,
+                chapters, extractImages, false, saveChapters, cancellationToken);
         }
 
         public List<Video> FetchExtractTaskItems()

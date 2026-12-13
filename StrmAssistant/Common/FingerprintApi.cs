@@ -59,33 +59,84 @@ namespace StrmAssistant.Common
             try
             {
                 var embyProviders = Assembly.Load("Emby.Providers");
-                var audioFingerprintManager = embyProviders.GetType("Emby.Providers.Markers.AudioFingerprintManager");
-                var audioFingerprintManagerConstructor = audioFingerprintManager.GetConstructor(
-                    BindingFlags.Public | BindingFlags.Instance, null,
-                    new[]
-                    {
-                        typeof(IFileSystem), typeof(ILogger), typeof(IApplicationPaths), typeof(IFfmpegManager),
-                        typeof(IMediaEncoder), typeof(IMediaMountManager), typeof(IJsonSerializer),
-                        typeof(IServerApplicationHost)
-                    }, null);
+                var ctorParamTypes = new[]
+                {
+                    typeof(IFileSystem), typeof(ILogger), typeof(IApplicationPaths), typeof(IFfmpegManager),
+                    typeof(IMediaEncoder), typeof(IMediaMountManager), typeof(IJsonSerializer),
+                    typeof(IServerApplicationHost)
+                };
+                var createTitleParamTypes = new[]
+                {
+                    typeof(Episode), typeof(LibraryOptions), typeof(IDirectoryService), typeof(CancellationToken)
+                };
+                var getAllParamTypes = new[]
+                {
+                    typeof(Season), typeof(Episode[]), typeof(LibraryOptions), typeof(IDirectoryService),
+                    typeof(CancellationToken)
+                };
+
+                var audioFingerprintManager =
+                    embyProviders.GetType("Emby.Providers.Markers.AudioFingerprintManager") ??
+                    FindAudioFingerprintManagerType(embyProviders, ctorParamTypes, createTitleParamTypes);
+                var audioFingerprintManagerConstructor = audioFingerprintManager?.GetConstructor(
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, null,
+                    ctorParamTypes, null);
                 _audioFingerprintManager = audioFingerprintManagerConstructor?.Invoke(new object[]
                 {
                     fileSystem, _logger, applicationPaths, ffmpegManager, mediaEncoder, mediaMountManager,
                     jsonSerializer, serverApplicationHost
                 });
-                _createTitleFingerprint = audioFingerprintManager.GetMethod("CreateTitleFingerprint",
-                    BindingFlags.Public | BindingFlags.Instance, null,
-                    new[]
-                    {
-                        typeof(Episode), typeof(LibraryOptions), typeof(IDirectoryService),
-                        typeof(CancellationToken)
-                    }, null);
-                _getAllFingerprintFilesForSeason = audioFingerprintManager.GetMethod("GetAllFingerprintFilesForSeason",
-                    BindingFlags.Public | BindingFlags.Instance);
-                _updateSequencesForSeason = audioFingerprintManager.GetMethod("UpdateSequencesForSeason",
-                    BindingFlags.Public | BindingFlags.Instance);
-                _timeoutMs = audioFingerprintManager.GetField("TimeoutMs",
-                    BindingFlags.NonPublic | BindingFlags.Instance);
+
+                if (audioFingerprintManager != null)
+                {
+                    var methods = audioFingerprintManager.GetMethods(
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
+                        BindingFlags.DeclaredOnly);
+
+                    _createTitleFingerprint = audioFingerprintManager.GetMethod("CreateTitleFingerprint",
+                                                  BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+                                                  null, createTitleParamTypes, null) ??
+                                              methods.FirstOrDefault(m =>
+                                                  m.ReturnType == typeof(Task<Tuple<string, bool>>) &&
+                                                  m.GetParameters().Select(p => p.ParameterType)
+                                                      .SequenceEqual(createTitleParamTypes));
+
+                    _getAllFingerprintFilesForSeason = audioFingerprintManager.GetMethod(
+                                                           "GetAllFingerprintFilesForSeason",
+                                                           BindingFlags.Public | BindingFlags.NonPublic |
+                                                           BindingFlags.Instance, null, getAllParamTypes, null) ??
+                                                       methods.FirstOrDefault(m =>
+                                                           m.ReturnType.IsGenericType &&
+                                                           m.ReturnType.GetGenericTypeDefinition() == typeof(Task<>) &&
+                                                           m.GetParameters().Select(p => p.ParameterType)
+                                                               .SequenceEqual(getAllParamTypes));
+
+                    _updateSequencesForSeason = audioFingerprintManager.GetMethod("UpdateSequencesForSeason",
+                                                    BindingFlags.Public | BindingFlags.NonPublic |
+                                                    BindingFlags.Instance) ??
+                                                methods.FirstOrDefault(m =>
+                                                {
+                                                    var p = m.GetParameters();
+                                                    return m.ReturnType == typeof(void) && p.Length == 6 &&
+                                                           p[0].ParameterType == typeof(Season) &&
+                                                           p[2].ParameterType == typeof(Episode) &&
+                                                           p[3].ParameterType == typeof(LibraryOptions) &&
+                                                           p[4].ParameterType == typeof(IDirectoryService) &&
+                                                           p[5].ParameterType == typeof(CancellationToken);
+                                                });
+
+                    var defaultTimeoutMs = Convert.ToInt32(TimeSpan.FromMinutes(10.0).TotalMilliseconds);
+                    _timeoutMs = audioFingerprintManager.GetField("TimeoutMs",
+                                     BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance) ??
+                                 (_audioFingerprintManager != null
+                                     ? audioFingerprintManager
+                                         .GetFields(BindingFlags.NonPublic | BindingFlags.Public |
+                                                    BindingFlags.Instance | BindingFlags.DeclaredOnly)
+                                         .FirstOrDefault(f => f.FieldType == typeof(int) &&
+                                                              Equals(f.GetValue(_audioFingerprintManager),
+                                                                  defaultTimeoutMs))
+                                     : null);
+                }
 
                 PatchTimeout(Plugin.Instance.MainOptionsStore.GetOptions().GeneralOptions.MaxConcurrentCount);
             }
@@ -112,6 +163,39 @@ namespace StrmAssistant.Common
                 PatchManager.ReversePatch(PatchTracker, _updateSequencesForSeason,
                     nameof(UpdateSequencesForSeasonStub));
             }
+        }
+
+        private static Type FindAudioFingerprintManagerType(Assembly assembly, Type[] ctorParamTypes,
+            Type[] createTitleParamTypes)
+        {
+            Type[] types;
+            try
+            {
+                types = assembly.GetTypes();
+            }
+            catch (ReflectionTypeLoadException e)
+            {
+                types = e.Types.Where(t => t != null).ToArray();
+            }
+
+            foreach (var type in types)
+            {
+                if (type.IsAbstract || type.IsInterface) continue;
+
+                var ctor = type.GetConstructor(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+                    null, ctorParamTypes, null);
+                if (ctor is null) continue;
+
+                var method = type
+                    .GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
+                                BindingFlags.DeclaredOnly)
+                    .FirstOrDefault(m => m.ReturnType == typeof(Task<Tuple<string, bool>>) &&
+                                         m.GetParameters().Select(p => p.ParameterType)
+                                             .SequenceEqual(createTitleParamTypes));
+                if (method != null) return type;
+            }
+
+            return null;
         }
 
 #pragma warning disable CS1998
@@ -148,45 +232,52 @@ namespace StrmAssistant.Common
 
 #pragma warning disable CS1998
         [HarmonyReversePatch]
-        private static async Task<object> GetAllFingerprintFilesForSeasonStub(object instance, Season season,
+        private static async Task GetAllFingerprintFilesForSeasonStub(object instance, Season season,
             Episode[] episodes, LibraryOptions libraryOptions, IDirectoryService directoryService,
             CancellationToken cancellationToken) =>
             throw new NotImplementedException();
 #pragma warning restore CS1998
 
-        private Task<object> GetAllFingerprintFilesForSeason(Season season, Episode[] episodes,
+        private async Task<object> GetAllFingerprintFilesForSeason(Season season, Episode[] episodes,
+            LibraryOptions libraryOptions, IDirectoryService directoryService, CancellationToken cancellationToken)
+        {
+            Task task;
+            switch (PatchTracker.FallbackPatchApproach)
+            {
+                case PatchApproach.Harmony:
+                    task = GetAllFingerprintFilesForSeasonStub(_audioFingerprintManager, season, episodes,
+                        libraryOptions, directoryService, cancellationToken);
+                    break;
+                case PatchApproach.Reflection:
+                    task = (Task)_getAllFingerprintFilesForSeason.Invoke(_audioFingerprintManager,
+                        new object[] { season, episodes, libraryOptions, directoryService, cancellationToken });
+                    break;
+                default:
+                    throw new NotImplementedException();
+            }
+
+            await task.ConfigureAwait(false);
+            return task.GetType().GetProperty("Result")?.GetValue(task);
+        }
+
+        [HarmonyReversePatch]
+        private static void UpdateSequencesForSeasonStub(object instance, Season season, object seasonFingerprintInfo,
+            Episode episode, LibraryOptions libraryOptions, IDirectoryService directoryService,
+            CancellationToken cancellationToken) =>
+            throw new NotImplementedException();
+
+        private void UpdateSequencesForSeason(Season season, object seasonFingerprintInfo, Episode episode,
             LibraryOptions libraryOptions, IDirectoryService directoryService, CancellationToken cancellationToken)
         {
             switch (PatchTracker.FallbackPatchApproach)
             {
                 case PatchApproach.Harmony:
-                    return GetAllFingerprintFilesForSeasonStub(_audioFingerprintManager, season, episodes,
-                        libraryOptions, directoryService, cancellationToken);
-                case PatchApproach.Reflection:
-                    return (Task<object>)_getAllFingerprintFilesForSeason.Invoke(_audioFingerprintManager,
-                        new object[] { season, episodes, libraryOptions, directoryService, cancellationToken });
-                default:
-                    throw new NotImplementedException();
-            }
-        }
-
-        [HarmonyReversePatch]
-        private static void UpdateSequencesForSeasonStub(object instance, Season season, object seasonFingerprintInfo,
-            Episode episode, LibraryOptions libraryOptions, IDirectoryService directoryService) =>
-            throw new NotImplementedException();
-
-        private void UpdateSequencesForSeason(Season season, object seasonFingerprintInfo, Episode episode,
-            LibraryOptions libraryOptions, IDirectoryService directoryService)
-        {
-            switch (PatchTracker.FallbackPatchApproach)
-            {
-                case PatchApproach.Harmony:
                     UpdateSequencesForSeasonStub(_audioFingerprintManager, season, seasonFingerprintInfo, episode,
-                        libraryOptions, directoryService);
+                        libraryOptions, directoryService, cancellationToken);
                     break;
                 case PatchApproach.Reflection:
                     _updateSequencesForSeason.Invoke(_audioFingerprintManager,
-                        new[] { season, seasonFingerprintInfo, episode, libraryOptions, directoryService });
+                        new[] { season, seasonFingerprintInfo, episode, libraryOptions, directoryService, cancellationToken });
                     break;
                 default:
                     throw new NotImplementedException();
@@ -195,6 +286,8 @@ namespace StrmAssistant.Common
 
         public void PatchTimeout(int maxConcurrentCount)
         {
+            if (_audioFingerprintManager is null || _timeoutMs is null) return;
+
             var newTimeout = maxConcurrentCount * Convert.ToInt32(TimeSpan.FromMinutes(10.0).TotalMilliseconds);
             _timeoutMs.SetValue(_audioFingerprintManager, newTimeout);
         }
@@ -498,7 +591,8 @@ namespace StrmAssistant.Common
             foreach (var episode in episodesWithoutMarkers)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                UpdateSequencesForSeason(season, seasonFingerprintInfo, episode, libraryOptions, directoryService);
+                UpdateSequencesForSeason(season, seasonFingerprintInfo, episode, libraryOptions, directoryService,
+                    cancellationToken);
 
                 index++;
                 progress?.Report(index / total);

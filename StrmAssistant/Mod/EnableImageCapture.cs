@@ -90,6 +90,7 @@ namespace StrmAssistant.Mod
             _runExtraction =
                 imageExtractorBaseType.GetMethod("RunExtraction", BindingFlags.Instance | BindingFlags.Public);
             _quickSingleImageExtractor =
+                mediaEncodingAssembly.GetType("Emby.Server.MediaEncoding.ImageExtraction.SingleImageExtractor") ??
                 mediaEncodingAssembly.GetType("Emby.Server.MediaEncoding.ImageExtraction.QuickSingleImageExtractor");
 
             var embyServerImplementationsAssembly = Assembly.Load("Emby.Server.Implementations");
@@ -365,10 +366,7 @@ namespace StrmAssistant.Mod
         }
 
         [HarmonyPrefix]
-        private static void RunExtractionPrefix(object __instance, ref string inputPath, MediaContainers? container,
-            MediaStream videoStream, MediaProtocol? protocol, int? streamIndex, Video3DFormat? threedFormat,
-            ref TimeSpan? startOffset, TimeSpan? interval, string targetDirectory, string targetFilename, int? maxWidth,
-            bool enableThumbnailFilter)
+        private static void RunExtractionPrefix(object __instance, ref TimeSpan? startOffset)
         {
             var timeoutProperty = Traverse.Create(__instance).Property("TotalTimeoutMs");
             var origTimeout = timeoutProperty.GetValue<int>();

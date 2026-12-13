@@ -28,7 +28,8 @@ namespace StrmAssistant.Mod
                 embyServerImplementationsAssembly.GetType("Emby.Server.Implementations.Library.UserViewManager");
             _getUserViews = userViewManager.GetMethods(BindingFlags.Instance | BindingFlags.Public)
                 .FirstOrDefault(m => m.Name == "GetUserViews" &&
-                                     (m.GetParameters().Length == 3 || m.GetParameters().Length == 4));
+                                     m.GetParameters().Any(p => p.ParameterType == typeof(User)) &&
+                                     m.GetParameters().Any(p => p.ParameterType == typeof(Folder[])));
         }
 
         protected override void Prepare(bool apply)
